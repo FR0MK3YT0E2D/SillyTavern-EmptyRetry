@@ -3,6 +3,7 @@ import {
     releaseRetryLock,
     shouldDeferRegenToExternal,
 } from './retry-coordinator.js';
+import { markGenerationStarted } from './generation-hook.js';
 
 /** @type {StreamRetryDeps | null} */
 let deps = null;
@@ -208,6 +209,7 @@ export function bindStreamRetryEvents(context) {
     });
 
     eventSource.on(eventTypes.GENERATION_STARTED, (type, _params, dryRun) => {
+        markGenerationStarted();
         runtime.gotStreamToken = false;
         runtime.isDryRun = !!dryRun;
         runtime.userStopped = false;

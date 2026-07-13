@@ -1,8 +1,11 @@
 import {
+    awaitFreshGenerationMeta,
     clearLastGenerationMeta,
-    getLastGenerationMeta,
     installGenerationHook,
+    isGenerationMetaFresh,
+    markGenerationStarted,
 } from './generation-hook.js';
+import { invokeGenerationAction } from './generation-actions.js';
 import {
     acquireRetryLock,
     externalWouldHandleShortReply,
@@ -200,9 +203,9 @@ function looksIncomplete(text, minLen) {
  * @param {string} text
  * @param {ReturnType<typeof getSettings>['settings']} settings
  */
-function isTruncatedResponse(text, settings) {
-    const meta = getLastGenerationMeta();
-    if (meta?.finishReason && isTruncatedFinishReason(meta.finishReason, settings)) {
+async function isTruncatedResponse(text, settings) {
+    const meta = await awaitFreshGenerationMeta();
+    if (isGenerationMetaFresh(meta) && meta?.finishReason && isTruncatedFinishReason(meta.finishReason, settings)) {
         return { truncated: true, reason: `API:${meta.finishReason}` };
     }
     if (settings.continueOnIncomplete && looksIncomplete(text, settings.minIncompleteChars)) {
@@ -217,13 +220,13 @@ function resetCounters() {
     pendingAction = null;
 }
 
-async function runSlash(context, command, settings, settleMs, extraMs, { forceRegenerate = false } = {}) {
+async function runGeneration(context, type, settings, settleMs, extraMs, { forceRegenerate = false } = {}) {
     await waitForGenerationUnlock();
     await delay(settleMs);
     if (extraMs > 0) await delay(extraMs);
-    if (!forceRegenerate && !settings.enabled && command.includes('regenerate')) return;
-    if (!settings.continueEnabled && command.includes('continue')) return;
-    await context.executeSlashCommandsWithOptions(command, { forceChatTrigger: false });
+    if (!forceRegenerate && !settings.enabled && type === 'regenerate') return;
+    if (!settings.continueEnabled && type === 'continue') return;
+    await invokeGenerationAction(context, type);
 }
 
 /**
@@ -271,7 +274,7 @@ async function runRegenerate(context, settings, reason, opts = {}) {
     };
 
     try {
-        await runSlash(context, '/regenerate await=true', settings, settleMs, extraMs, { forceRegenerate: true });
+        await runGeneration(context, 'regenerate', settings, settleMs, extraMs, { forceRegenerate: true });
         return true;
     } catch (err) {
         console.error(`[${MODULE_NAME}] regenerate failed`, err);
@@ -316,7 +319,7 @@ async function onGenerationEnded() {
             return;
         }
         if (pendingAction.type === 'continue' && grew && text.length >= settings.minChars) {
-            const stillTruncated = isTruncatedResponse(text, settings);
+            const stillTruncated = await isTruncatedResponse(text, settings);
             if (!stillTruncated.truncated) {
                 resetCounters();
                 updateStatus('就绪');
@@ -350,7 +353,7 @@ async function onGenerationEnded() {
         return;
     }
 
-    const { truncated, reason } = isTruncatedResponse(text, settings);
+    const { truncated, reason } = await isTruncatedResponse(text, settings);
     const stalledContinue = pendingAction?.type === 'continue'
         && pendingAction.messageIndex === last.index
         && text.length <= pendingAction.baselineLength;
@@ -386,7 +389,7 @@ async function onGenerationEnded() {
     pendingAction = { type: 'continue', baselineLength: text.length, messageIndex: last.index };
 
     try {
-        await runSlash(context, '/continue await=true', settings, settleMs, extraMs);
+        await runGeneration(context, 'continue', settings, settleMs, extraMs);
     } catch (err) {
         console.error(`[${MODULE_NAME}] continue failed`, err);
         notify(settings, `自动续写失败：${err?.message || err}`, 'error');
@@ -415,6 +418,10 @@ function bindListeners() {
         notify: (message, severity) => notify(getSettings(context).settings, message, severity),
     });
     bindStreamRetryEvents(context);
+
+    eventSource.on(eventTypes.GENERATION_STARTED, () => {
+        markGenerationStarted();
+    });
 
     eventSource.on(eventTypes.GENERATION_ENDED, onGenerationEnded);
     eventSource.on(eventTypes.CHAT_CHANGED, () => {

@@ -1,5 +1,6 @@
 /** @type {{ finishReason: string | null, at: number, stream?: boolean } | null} */
 let lastGenerationMeta = null;
+let generationStartedAt = 0;
 let hookInstalled = false;
 
 const GENERATION_URL_RE = /\/api\/(?:backends\/|novelai\/|openai\/|chats\/)/i;
@@ -82,6 +83,36 @@ async function captureGenerationMeta(response) {
 
 export function getLastGenerationMeta() {
     return lastGenerationMeta;
+}
+
+export function markGenerationStarted() {
+    generationStartedAt = Date.now();
+    lastGenerationMeta = null;
+}
+
+/**
+ * @param {{ at?: number } | null | undefined} [meta]
+ */
+export function isGenerationMetaFresh(meta = lastGenerationMeta) {
+    return !!(meta?.at && meta.at >= generationStartedAt);
+}
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * @param {number} [timeoutMs]
+ * @param {number} [intervalMs]
+ */
+export async function awaitFreshGenerationMeta(timeoutMs = 2500, intervalMs = 50) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const meta = getLastGenerationMeta();
+        if (isGenerationMetaFresh(meta)) return meta;
+        await delay(intervalMs);
+    }
+    return getLastGenerationMeta();
 }
 
 export function clearLastGenerationMeta() {
